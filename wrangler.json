@@ -10,6 +10,17 @@
     }
   ],
   "previews": {
+    "vars": {
+      "DEVPILOT_ENABLED": "false",
+      "GITHUB_REPOSITORY_ALLOWLIST": "nonstoppp125-boop/bot-banter-room"
+    },
+    "d1_databases": [
+      {
+        "binding": "ACTION_DB",
+        "database_name": "bot-banter-room-preview-db",
+        "database_id": "deac3dfd-3cab-4bae-8ee6-0a5c0774b73a"
+      }
+    ],
     "ratelimits": [
       {
         "name": "CHAT_RATE_LIMITER",
