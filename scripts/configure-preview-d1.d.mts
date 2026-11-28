@@ -9,6 +9,7 @@ export interface PreviewWranglerD1Binding {
 
 export interface PreviewWranglerConfig {
   name?: string;
+  vars?: Record<string, string>;
   d1_databases?: PreviewWranglerD1Binding[];
   ratelimits?: Array<{
     name: string;
@@ -16,6 +17,7 @@ export interface PreviewWranglerConfig {
     simple: { limit: number; period: number };
   }>;
   previews?: {
+    vars?: Record<string, string>;
     ratelimits?: Array<{
       name: string;
       namespace_id: string;

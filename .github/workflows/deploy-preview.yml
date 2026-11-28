@@ -77,10 +77,24 @@ jobs:
           const fs = require("node:fs");
           const config = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
           if (config.name !== "bot-banter-room-preview") throw new Error("Wrong Worker");
-          const db = (config.d1_databases || []).filter(x => x.binding === "ACTION_DB");
-          if (db.length !== 1 || db[0].database_id !== "deac3dfd-3cab-4bae-8ee6-0a5c0774b73a") throw new Error("Wrong Preview D1");
-          if ((config.ratelimits || []).some(x => x.namespace_id === "68427194")) throw new Error("Preview limiter leaked into production config");
-          if (!(config.previews?.ratelimits || []).some(x => x.namespace_id === "68427194")) throw new Error("Preview limiter missing");
+          const db = config.d1_databases || [];
+          if (db.length !== 1 || db[0].binding !== "ACTION_DB" ||
+              db[0].database_id !== "deac3dfd-3cab-4bae-8ee6-0a5c0774b73a") {
+            throw new Error("Preview must contain only the isolated Preview ACTION_DB binding");
+          }
+          const limiters = config.ratelimits || [];
+          if (limiters.length !== 1 || limiters[0].name !== "CHAT_RATE_LIMITER" ||
+              limiters[0].namespace_id !== "68427194" ||
+              limiters[0].simple?.limit !== 30 || limiters[0].simple?.period !== 60) {
+            throw new Error("Standalone Preview Worker must use only the Preview rate limiter");
+          }
+          if (config.vars?.DEVPILOT_ENABLED !== "false" ||
+              config.vars?.GITHUB_REPOSITORY_ALLOWLIST !== "nonstoppp125-boop/bot-banter-room") {
+            throw new Error("Standalone Preview Worker DevPilot safety vars are invalid");
+          }
+          if (!(config.previews?.ratelimits || []).some(x => x.namespace_id === "68427194")) {
+            throw new Error("Wrangler Preview limiter missing");
+          }
           NODE
           echo "config=$config" >> "$GITHUB_OUTPUT"
 

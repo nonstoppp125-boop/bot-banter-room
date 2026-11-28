@@ -64,13 +64,23 @@ export function addPreviewD1Binding(config, {
     throw new Error("Preview limiter configuration is invalid; Preview blocked.");
   }
 
+  const previewVars = config.previews?.vars ?? {};
+  if (previewVars.DEVPILOT_ENABLED !== "false" ||
+      previewVars.GITHUB_REPOSITORY_ALLOWLIST !== "nonstoppp125-boop/bot-banter-room") {
+    throw new Error("Preview DevPilot safety variables are invalid; deployment blocked.");
+  }
+
   const migrationsDir = path.relative(
     path.dirname(path.resolve(configPath)),
     migrationsPath,
   ).split(path.sep).join("/");
 
-  const bindings = (config.d1_databases ?? [])
-    .filter((binding) => binding.binding !== "ACTION_DB");
+  const existingBindings = config.d1_databases ?? [];
+  if (!Array.isArray(existingBindings) ||
+      existingBindings.some((binding) => binding?.binding !== "ACTION_DB")) {
+    throw new Error("Unexpected D1 binding detected; Preview deployment blocked.");
+  }
+  const bindings = existingBindings.filter((binding) => binding.binding !== "ACTION_DB");
 
   bindings.push({
     binding: "ACTION_DB",
@@ -90,7 +100,13 @@ export function addPreviewD1Binding(config, {
   return {
     ...config,
     name: PREVIEW_WORKER_NAME,
+    vars: {
+      ...(config.vars ?? {}),
+      DEVPILOT_ENABLED: "false",
+      GITHUB_REPOSITORY_ALLOWLIST: "nonstoppp125-boop/bot-banter-room",
+    },
     d1_databases: bindings,
+    ratelimits: previewLimiters,
     triggers: {
       ...(config.triggers ?? {}),
       crons: [...new Set([...(config.triggers?.crons ?? []), "* * * * *"])],

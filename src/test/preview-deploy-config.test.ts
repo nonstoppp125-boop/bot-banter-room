@@ -47,6 +47,10 @@ function validConfig(): PreviewWranglerConfig {
       simple: { limit: 30, period: 60 },
     }],
     previews: {
+      vars: {
+        DEVPILOT_ENABLED: "false",
+        GITHUB_REPOSITORY_ALLOWLIST: "nonstoppp125-boop/bot-banter-room",
+      },
       ratelimits: [{
         name: "CHAT_RATE_LIMITER",
         namespace_id: PREVIEW_LIMITER_NAMESPACE,
@@ -84,22 +88,27 @@ describe("Preview D1 config preparation", () => {
       migrations_dir: "../../migrations",
       migrations_pattern: "../../migrations/*/*.sql",
     })]);
-    expect(result.ratelimits![0]!.namespace_id).toBe("68427193");
+    expect(result.ratelimits).toHaveLength(1);
+    expect(result.ratelimits![0]!.namespace_id).toBe(PREVIEW_LIMITER_NAMESPACE);
+    expect(result.vars).toMatchObject({
+      DEVPILOT_ENABLED: "false",
+      GITHUB_REPOSITORY_ALLOWLIST: "nonstoppp125-boop/bot-banter-room",
+    });
     expect(result.previews!.ratelimits![0]!.namespace_id).toBe(PREVIEW_LIMITER_NAMESPACE);
   });
 
-  it("preserves unrelated D1 bindings and replaces ACTION_DB without duplicates", () => {
+  it("blocks any unrelated D1 binding to prevent production database leakage", () => {
     const { root, configPath } = fixture();
-    const result = configure(root, configPath, {
+    const config = {
       ...validConfig(),
       d1_databases: [
         { binding: "OTHER_DB", database_name: "other", database_id: "other-id" },
         { binding: "ACTION_DB", database_name: "old", database_id: "old-id" },
       ],
-    });
+    };
 
-    expect(result.d1_databases.filter((item) => item.binding === "ACTION_DB")).toHaveLength(1);
-    expect(result.d1_databases.some((item) => item.binding === "OTHER_DB")).toBe(true);
+    expect(() => configure(root, configPath, config))
+      .toThrow("Unexpected D1 binding");
   });
 
   it("rejects any database name or ID other than the verified Preview identity", () => {
@@ -118,6 +127,14 @@ describe("Preview D1 config preparation", () => {
       databaseId: "3d302f90-4a16-4d12-89f9-4c9b691a7a40",
       projectRoot: root,
     })).toThrow("database ID mismatch");
+  });
+
+  it("rejects Preview config unless DevPilot is explicitly disabled", () => {
+    const { root, configPath } = fixture();
+    const config = validConfig();
+    config.previews!.vars!["DEVPILOT_ENABLED"] = "true";
+
+    expect(() => configure(root, configPath, config)).toThrow("safety variables");
   });
 
   it("rejects missing or incorrect Preview limiter configuration", () => {
@@ -169,8 +186,10 @@ describe("Preview D1 config preparation", () => {
       expect(workflow).toContain("--secrets-file");
     }
     expect(workflow).toContain("hash_pattern=");
-    expect(workflow.indexOf("Configure Preview Worker secrets"))
-      .toBeLessThan(workflow.indexOf("Deploy Preview Worker"));
+    const secretsFile = workflow.indexOf("preview-worker-secrets.json");
+    const deploy = workflow.indexOf("wrangler@4.162.0 deploy");
+    expect(secretsFile).toBeGreaterThanOrEqual(0);
+    expect(deploy).toBeGreaterThan(secretsFile);
   });
 
 });
