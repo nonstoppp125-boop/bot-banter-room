@@ -105,16 +105,18 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          npx --yes wrangler@4.162.0 d1 migrations list bot-banter-room-preview-db --remote --config "${{ steps.preview_config.outputs.config }}" | tee "$RUNNER_TEMP/preview-migrations.txt"
-          for migration in \
-            0005_memory_foundation.sql \
-            0001_manager_core.sql \
-            0002_task_retry_budget.sql \
-            0003_task_queue_leases.sql \
-            0004_devpilot_approvals.sql \
-            0005_devpilot_durable_runs.sql; do
-            grep -Fq "$migration" "$RUNNER_TEMP/preview-migrations.txt"
-          done
+          SQL="SELECT CASE WHEN
+            (SELECT COUNT(DISTINCT name) FROM d1_migrations WHERE name IN (
+              '0005_memory_foundation.sql',
+              '0001_manager_core.sql',
+              '0002_task_retry_budget.sql',
+              '0003_task_queue_leases.sql',
+              '0004_devpilot_approvals.sql',
+              '0005_devpilot_durable_runs.sql'
+            )) = 6
+            THEN 'PREVIEW_MIGRATIONS_OK' ELSE 'PREVIEW_MIGRATIONS_FAILED' END AS verification;"
+          npx --yes wrangler@4.162.0 d1 execute bot-banter-room-preview-db --remote --json --yes --config "${{ steps.preview_config.outputs.config }}" --command "$SQL" | tee "$RUNNER_TEMP/preview-migrations.json"
+          grep -q "PREVIEW_MIGRATIONS_OK" "$RUNNER_TEMP/preview-migrations.json"
 
       - name: Verify Preview D1 schema and foreign keys
         shell: bash
