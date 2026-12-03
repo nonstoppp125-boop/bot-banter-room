@@ -251,6 +251,65 @@ jobs:
           disabled_status="$(curl --silent --show-error --max-time 20 -o "$tmp/devpilot-disabled.json" -w '%{http_code}' -b "$tmp/cookies" -H "Origin: $base" -H "Content-Type: application/json" --data '{"task":"must remain disabled","repository":"nonstoppp125-boop/bot-banter-room","baseBranch":"main"}' "$base/api/devpilot/runs")"
           test "$disabled_status" = "503" || { echo "DevPilot disabled guard failed: HTTP $disabled_status"; cat "$tmp/devpilot-disabled.json"; exit 1; }
           echo "PASS DevPilot execution remains disabled HTTP 503"
+
+          queue_create_status="$(curl --silent --show-error --max-time 20 -o "$tmp/queue-task.json" -w '%{http_code}' -b "$tmp/cookies" -H "Origin: $base" -H "Content-Type: application/json" --data '{"task":"Explain in one short paragraph how a scheduled background queue processes a task. Keep the answer under 80 words."}' "$base/api/tasks")"
+          test "$queue_create_status" = "201" || { echo "Queue smoke task creation failed: HTTP $queue_create_status"; cat "$tmp/queue-task.json"; exit 1; }
+          queue_task_id="$(node -e 'const fs=require("node:fs");const x=JSON.parse(fs.readFileSync(process.argv[1],"utf8"));if(x.task?.status!=="queued"||!x.task?.id)process.exit(2);process.stdout.write(x.task.id)' "$tmp/queue-task.json")"
+          echo "PASS scheduled queue task enqueued"
+          queue_state=""
+          for attempt in $(seq 1 36); do
+            queue_list_status="$(curl --silent --show-error --max-time 20 -o "$tmp/queue-list.json" -w '%{http_code}' -b "$tmp/cookies" "$base/api/tasks")"
+            test "$queue_list_status" = "200" || { echo "Queue status read failed: HTTP $queue_list_status"; cat "$tmp/queue-list.json"; exit 1; }
+            queue_state="$(node - "$tmp/queue-list.json" "$queue_task_id" <<'NODE'
+          const fs = require("node:fs");
+          const payload = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
+          const task = payload.tasks?.find((item) => item.id === process.argv[3]);
+          if (!task) throw new Error("Queued smoke task disappeared from the authenticated task list");
+          process.stdout.write(task.status);
+          NODE
+          )"
+            if [ "$queue_state" = "completed" ]; then
+              node - "$tmp/queue-list.json" "$queue_task_id" <<'NODE'
+          const fs = require("node:fs");
+          const payload = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
+          const task = payload.tasks?.find((item) => item.id === process.argv[3]);
+          if (task?.status !== "completed" || task.result?.execution !== "d1-background-queue" ||
+              typeof task.result?.output !== "string" || !task.result.output.trim()) {
+            throw new Error("Scheduled queue task did not persist its background execution result");
+          }
+          NODE
+              echo "PASS live scheduled D1 queue execution and persisted result"
+              break
+            fi
+            if [ "$queue_state" = "failed" ] || [ "$queue_state" = "cancelled" ]; then
+              echo "Scheduled queue task ended unexpectedly: $queue_state"
+              cat "$tmp/queue-list.json"
+              exit 1
+            fi
+            sleep 5
+          done
+          test "$queue_state" = "completed" || { echo "Scheduled D1 queue task did not complete within 180 seconds (last status: $queue_state)"; exit 1; }
+
+          manager_task_status="$(curl --silent --show-error --max-time 20 -o "$tmp/manager-risk-task.json" -w '%{http_code}' -b "$tmp/cookies" -H "Origin: $base" -H "Content-Type: application/json" --data '{"task":"Publish this LinkedIn post: Preview approval-gate smoke test. Do not publish externally."}' "$base/api/tasks")"
+          test "$manager_task_status" = "201" || { echo "Approval-gated Manager task creation failed: HTTP $manager_task_status"; cat "$tmp/manager-risk-task.json"; exit 1; }
+          manager_task_id="$(node -e 'const fs=require("node:fs");const x=JSON.parse(fs.readFileSync(process.argv[1],"utf8"));if(x.task?.status!=="needs_approval"||!x.task?.plan?.approval?.approvalId)process.exit(2);process.stdout.write(x.task.id)' "$tmp/manager-risk-task.json")"
+          manager_approval_id="$(node -e 'const fs=require("node:fs");const x=JSON.parse(fs.readFileSync(process.argv[1],"utf8"));process.stdout.write(x.task.plan.approval.approvalId)' "$tmp/manager-risk-task.json")"
+          echo "PASS high-risk Manager task is approval-gated"
+          manager_decision_status="$(curl --silent --show-error --max-time 20 -o "$tmp/manager-approval.json" -w '%{http_code}' -b "$tmp/cookies" -H "Origin: $base" -H "Content-Type: application/json" --data "$(node -e 'process.stdout.write(JSON.stringify({approvalId:process.argv[1],decision:"approved",reason:"Preview approval-gate smoke test only"}))' "$manager_approval_id")" "$base/api/approvals")"
+          test "$manager_decision_status" = "200" || { echo "Manager approval decision failed: HTTP $manager_decision_status"; cat "$tmp/manager-approval.json"; exit 1; }
+          manager_unlock_status="$(curl --silent --show-error --max-time 20 -o "$tmp/manager-unlock.json" -w '%{http_code}' -X PATCH -b "$tmp/cookies" -H "Origin: $base" -H "Content-Type: application/json" --data "$(node -e 'process.stdout.write(JSON.stringify({action:"unlock",taskId:process.argv[1]}))' "$manager_task_id")" "$base/api/tasks")"
+          test "$manager_unlock_status" = "200" || { echo "Payload-bound Manager task unlock failed: HTTP $manager_unlock_status"; cat "$tmp/manager-unlock.json"; exit 1; }
+          node - "$tmp/manager-unlock.json" <<'NODE'
+          const fs = require("node:fs");
+          if (JSON.parse(fs.readFileSync(process.argv[2], "utf8")).task?.status !== "queued") {
+            throw new Error("Approved Manager task did not transition to queued");
+          }
+          NODE
+          echo "PASS payload-bound approval verification and Manager task unlock"
+          manager_cancel_status="$(curl --silent --show-error --max-time 20 -o "$tmp/manager-cancel.json" -w '%{http_code}' -X PATCH -b "$tmp/cookies" -H "Origin: $base" -H "Content-Type: application/json" --data "$(node -e 'process.stdout.write(JSON.stringify({action:"cancel",taskId:process.argv[1]}))' "$manager_task_id")" "$base/api/tasks")"
+          test "$manager_cancel_status" = "200" || { echo "Manager smoke task cleanup failed: HTTP $manager_cancel_status"; cat "$tmp/manager-cancel.json"; exit 1; }
+          echo "PASS approval smoke task cancelled before background execution"
+
           logout_status="$(curl --silent --show-error --max-time 20 -o /dev/null -w '%{http_code}' -X POST -b "$tmp/cookies" -H "Origin: $base" "$base/api/auth/logout")"
           test "$logout_status" = "204" || { echo "Preview logout failed: HTTP $logout_status"; exit 1; }
           echo "PASS authenticated logout HTTP 204"
