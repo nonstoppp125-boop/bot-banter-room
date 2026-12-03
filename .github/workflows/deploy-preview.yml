@@ -188,3 +188,65 @@ jobs:
           request "/api/approvals" "401" "$tmp/approvals.json"
           request "/api/devpilot/runs" "401" "$tmp/devpilot.json"
           echo "Preview HTTP smoke checks passed; protected routes reject unauthenticated access."
+
+      - name: Smoke test authenticated Preview workflows
+        env:
+          LIZA_AUTH_EMAIL: ${{ secrets.LIZA_AUTH_EMAIL }}
+          LIZA_AUTH_PASSWORD: ${{ secrets.LIZA_AUTH_PASSWORD }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          base="https://bot-banter-room-preview.interestnewtermmain-233.workers.dev"
+          tmp="$RUNNER_TEMP/preview-auth-smoke"
+          mkdir -p "$tmp"
+          umask 077
+          node - "$tmp/login.json" <<'NODE'
+          const fs = require("node:fs");
+          fs.writeFileSync(process.argv[2], JSON.stringify({
+            email: process.env.LIZA_AUTH_EMAIL,
+            password: process.env.LIZA_AUTH_PASSWORD
+          }), { mode: 0o600, flag: "wx" });
+          NODE
+          login_status="$(curl --silent --show-error --max-time 20 -o "$tmp/login.out" -w '%{http_code}' -c "$tmp/cookies" -H "Origin: $base" -H "Content-Type: application/json" --data-binary "@$tmp/login.json" "$base/api/auth/login")"
+          rm -f "$tmp/login.json"
+          test "$login_status" = "204" || { echo "Preview login failed: HTTP $login_status"; cat "$tmp/login.out"; exit 1; }
+          echo "PASS password login HTTP 204"
+          session_status="$(curl --silent --show-error --max-time 20 -o "$tmp/session.json" -w '%{http_code}' -b "$tmp/cookies" "$base/api/auth/session")"
+          test "$session_status" = "200" || { echo "Authenticated session failed: HTTP $session_status"; cat "$tmp/session.json"; exit 1; }
+          node - "$tmp/session.json" <<'NODE'
+          const fs = require("node:fs");
+          if (JSON.parse(fs.readFileSync(process.argv[2], "utf8")).authenticated !== true) {
+            throw new Error("Preview session did not authenticate");
+          }
+          NODE
+          echo "PASS authenticated session HTTP 200"
+          task_status="$(curl --silent --show-error --max-time 20 -o "$tmp/task.json" -w '%{http_code}' -b "$tmp/cookies" -H "Origin: $base" -H "Content-Type: application/json" --data '{"task":"Preview CI authenticated smoke task; no external action"}' "$base/api/tasks")"
+          test "$task_status" = "201" || { echo "Task creation failed: HTTP $task_status"; cat "$tmp/task.json"; exit 1; }
+          task_id="$(node -e 'const fs=require("node:fs");const x=JSON.parse(fs.readFileSync(process.argv[1],"utf8"));if(!x.task?.id)process.exit(2);process.stdout.write(x.task.id)' "$tmp/task.json")"
+          echo "PASS authenticated task create HTTP 201"
+          cancel_status="$(curl --silent --show-error --max-time 20 -o "$tmp/cancel.json" -w '%{http_code}' -X PATCH -b "$tmp/cookies" -H "Origin: $base" -H "Content-Type: application/json" --data "$(node -e 'process.stdout.write(JSON.stringify({action:"cancel",taskId:process.argv[1]}))' "$task_id")" "$base/api/tasks")"
+          test "$cancel_status" = "200" || { echo "Task cancel failed: HTTP $cancel_status"; cat "$tmp/cancel.json"; exit 1; }
+          echo "PASS authenticated task cancel HTTP 200"
+          approval_status="$(curl --silent --show-error --max-time 20 -o "$tmp/approval.json" -w '%{http_code}' -b "$tmp/cookies" -H "Origin: $base" -H "Content-Type: application/json" --data '{"operation":"request","actionType":"deployment","summary":"Preview CI approval smoke test only","payload":{"previewSmoke":true}}' "$base/api/approvals")"
+          test "$approval_status" = "201" || { echo "Approval request failed: HTTP $approval_status"; cat "$tmp/approval.json"; exit 1; }
+          approval_id="$(node -e 'const fs=require("node:fs");const x=JSON.parse(fs.readFileSync(process.argv[1],"utf8"));if(!x.id)process.exit(2);process.stdout.write(x.id)' "$tmp/approval.json")"
+          echo "PASS approval request HTTP 201"
+          decision_status="$(curl --silent --show-error --max-time 20 -o "$tmp/decision.json" -w '%{http_code}' -b "$tmp/cookies" -H "Origin: $base" -H "Content-Type: application/json" --data "$(node -e 'process.stdout.write(JSON.stringify({approvalId:process.argv[1],decision:"rejected",reason:"Preview CI smoke test cleanup"}))' "$approval_id")" "$base/api/approvals")"
+          test "$decision_status" = "200" || { echo "Approval decision failed: HTTP $decision_status"; cat "$tmp/decision.json"; exit 1; }
+          echo "PASS approval rejection HTTP 200"
+          devpilot_get="$(curl --silent --show-error --max-time 20 -o "$tmp/devpilot.json" -w '%{http_code}' -b "$tmp/cookies" "$base/api/devpilot/runs")"
+          test "$devpilot_get" = "200" || { echo "Authenticated DevPilot listing failed: HTTP $devpilot_get"; cat "$tmp/devpilot.json"; exit 1; }
+          node - "$tmp/devpilot.json" <<'NODE'
+          const fs = require("node:fs");
+          const data = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
+          if (data.enabled !== false || !Array.isArray(data.runs)) {
+            throw new Error("Preview DevPilot must remain disabled while listing runs");
+          }
+          NODE
+          echo "PASS authenticated DevPilot listing HTTP 200 (enabled=false)"
+          disabled_status="$(curl --silent --show-error --max-time 20 -o "$tmp/devpilot-disabled.json" -w '%{http_code}' -b "$tmp/cookies" -H "Origin: $base" -H "Content-Type: application/json" --data '{"task":"must remain disabled","repository":"nonstoppp125-boop/bot-banter-room","baseBranch":"main"}' "$base/api/devpilot/runs")"
+          test "$disabled_status" = "503" || { echo "DevPilot disabled guard failed: HTTP $disabled_status"; cat "$tmp/devpilot-disabled.json"; exit 1; }
+          echo "PASS DevPilot execution remains disabled HTTP 503"
+          logout_status="$(curl --silent --show-error --max-time 20 -o /dev/null -w '%{http_code}' -X POST -b "$tmp/cookies" -H "Origin: $base" "$base/api/auth/logout")"
+          test "$logout_status" = "204" || { echo "Preview logout failed: HTTP $logout_status"; exit 1; }
+          echo "PASS authenticated logout HTTP 204"
