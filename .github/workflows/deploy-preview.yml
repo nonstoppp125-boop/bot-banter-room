@@ -157,3 +157,34 @@ jobs:
             JSON.stringify(secrets), { mode: 0o600, flag: "wx" });
           NODE
           npx --yes wrangler@4.162.0 deploy --config "${{ steps.preview_config.outputs.config }}" --secrets-file "$secrets_file"
+
+      - name: Smoke test deployed Preview HTTP routes
+        shell: bash
+        run: |
+          set -euo pipefail
+          base="https://bot-banter-room-preview.interestnewtermmain-233.workers.dev"
+          tmp="$RUNNER_TEMP/preview-smoke"
+          mkdir -p "$tmp"
+          request() {
+            local path="$1" expected="$2" file="$3" status
+            status="$(curl --silent --show-error --location --retry 8 --retry-delay 3 --retry-all-errors --max-time 20 -o "$file" -w '%{http_code}' "$base$path")"
+            if [ "$status" != "$expected" ]; then
+              echo "Preview smoke failed: $path expected HTTP $expected, got $status"
+              cat "$file"
+              exit 1
+            fi
+            echo "PASS $path HTTP $status"
+          }
+          request "/api/health" "200" "$tmp/health.json"
+          node - "$tmp/health.json" <<'NODE'
+          const fs = require("node:fs");
+          const health = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
+          if (health.status !== "ok" || health.service !== "liza") {
+            throw new Error("Preview health payload is invalid");
+          }
+          NODE
+          request "/api/auth/session" "401" "$tmp/session.json"
+          request "/api/tasks" "401" "$tmp/tasks.json"
+          request "/api/approvals" "401" "$tmp/approvals.json"
+          request "/api/devpilot/runs" "401" "$tmp/devpilot.json"
+          echo "Preview HTTP smoke checks passed; protected routes reject unauthenticated access."
